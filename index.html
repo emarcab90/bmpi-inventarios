@@ -624,6 +624,12 @@ textarea.form-control { resize: vertical; min-height: 72px; }
 
     <!-- ──── TAB: INVENTARIO ──── -->
     <div class="tab-panel" id="panel-inventario">
+      <!-- Selector de central (solo visible para admin) -->
+      <div id="inv-central-selector" style="display:none;margin-bottom:8px">
+        <select id="inv-central-sel" class="search-bar" style="cursor:pointer" onchange="renderInventario()">
+          <option value="">— Todas las centrales —</option>
+        </select>
+      </div>
       <div class="stat-grid" id="inv-stats"></div>
       <input class="search-bar" type="search" placeholder="Buscar activo, serial…" id="srch-inv" oninput="filtrarInventario()"/>
       <div id="inventario-list"><div class="loading-row"><div class="spinner"></div>Cargando…</div></div>
@@ -990,6 +996,7 @@ async function cargarTodo() {
   await Promise.all([cargarMovimientos(), cargarInventario()]);
   renderPendientes();
   renderMovimientos();
+  initInventarioCentralSelector();
   renderInventario();
   if (G.perfil?.rol === 'almacenista' || G.perfil?.rol === 'admin') {
     poblarSelectCentrales();
@@ -1010,7 +1017,7 @@ async function cargarMovimientos() {
 
 async function cargarInventario() {
   const { data } = await db.from('activos')
-    .select('*, categoria:categorias(nombre,prefijo), central:centrales(nombre)')
+    .select('*, categoria:categorias(nombre,prefijo), central:centrales!activos_central_id_fkey(nombre), central_actual:centrales!activos_central_actual_id_fkey(nombre)')
     .neq('estado','baja')
     .order('creado_at', { ascending: false });
   G.activos = data || [];
@@ -1110,30 +1117,80 @@ function labelStatus(s) {
 // ══════════════════════════════════════════════
 // INVENTARIO
 // ══════════════════════════════════════════════
+function initInventarioCentralSelector() {
+  const isAdmin = G.perfil?.rol === 'admin';
+  const selectorDiv = document.getElementById('inv-central-selector');
+  if (!selectorDiv) return;
+  if (isAdmin) {
+    selectorDiv.style.display = 'block';
+    const sel = document.getElementById('inv-central-sel');
+    // Llenar opciones de centrales
+    const opts = (G.centrales || []).map(c =>
+      `<option value="${c.id}">${c.nombre}</option>`
+    ).join('');
+    sel.innerHTML = `<option value="">— Todas las centrales —</option>${opts}`;
+    // Si el perfil tiene central, preseleccionar
+    if (G.perfil?.central_id) sel.value = G.perfil.central_id;
+  } else {
+    selectorDiv.style.display = 'none';
+  }
+}
+
 function renderInventario() {
-  // Stats
-  const total = G.activos.length;
-  const disp  = G.activos.filter(a => a.estado === 'disponible').length;
-  const campo = G.activos.filter(a => a.estado === 'asignado').length;
+  const isAdmin = G.perfil?.rol === 'admin';
+
+  // Determinar central a mostrar
+  let centralId = null;
+  if (isAdmin) {
+    const sel = document.getElementById('inv-central-sel');
+    centralId = sel?.value || null; // null = todas
+  } else {
+    centralId = G.perfil?.central_id || null;
+  }
+
+  // Filtrar activos por central (excluyendo los en tránsito de esta central)
+  let activos = G.activos;
+  if (centralId) {
+    activos = G.activos.filter(a => a.central_actual_id === centralId);
+  }
+
+  // Nombre de central seleccionada (para encabezado)
+  const centralNombre = centralId
+    ? (G.centrales||[]).find(c => c.id === centralId)?.nombre || ''
+    : 'Todas las centrales';
+
+  // Stats de este subconjunto
+  const total = activos.length;
+  const disp  = activos.filter(a => a.estado === 'disponible').length;
+  const campo = activos.filter(a => a.estado === 'asignado').length;
+  const transit = activos.filter(a => a.estado === 'en_transito').length;
+
   document.getElementById('inv-stats').innerHTML = `
     <div class="stat-card"><div class="stat-num">${total}</div><div class="stat-lbl">Total</div></div>
     <div class="stat-card"><div class="stat-num" style="color:var(--green)">${disp}</div><div class="stat-lbl">Disponibles</div></div>
-    <div class="stat-card"><div class="stat-num" style="color:var(--blue)">${campo}</div><div class="stat-lbl">En campo</div></div>
+    <div class="stat-card"><div class="stat-num" style="color:var(--blue)">${campo}</div><div class="stat-lbl">Asignados</div></div>
+    ${transit ? `<div class="stat-card"><div class="stat-num" style="color:var(--gold)">${transit}</div><div class="stat-lbl">En tránsito</div></div>` : ''}
   `;
 
   const q = (document.getElementById('srch-inv')?.value||'').toLowerCase();
-  const items = G.activos.filter(a =>
+  const items = activos.filter(a =>
     !q ||
     a.serial?.toLowerCase().includes(q) ||
     a.descripcion?.toLowerCase().includes(q) ||
     a.marca?.toLowerCase().includes(q) ||
+    a.central_actual?.nombre?.toLowerCase().includes(q) ||
     a.central?.nombre?.toLowerCase().includes(q)
   );
+
   const el = document.getElementById('inventario-list');
   if (!items.length) {
-    el.innerHTML = `<div class="empty"><div class="empty-icon">📦</div><div class="empty-text">Sin activos</div></div>`;
+    const msg = centralId
+      ? `No hay activos en ${centralNombre}`
+      : 'Sin activos registrados';
+    el.innerHTML = `<div class="empty"><div class="empty-icon">📦</div><div class="empty-text">${msg}</div></div>`;
     return;
   }
+
   // Agrupar por categoría
   const porCat = {};
   items.forEach(a => {
@@ -1141,20 +1198,25 @@ function renderInventario() {
     if (!porCat[c]) porCat[c] = [];
     porCat[c].push(a);
   });
+
   el.innerHTML = Object.entries(porCat).map(([cat,acts]) =>
-    `<div class="sec-label">${cat}</div>
+    `<div class="sec-label">${cat} <span style="color:var(--text-hint);font-weight:400">(${acts.length})</span></div>
      <div class="card" style="margin-bottom:8px">
-       ${acts.map(a => `
+       ${acts.map(a => {
+         // Ubicación actual: usar central_actual_id si difiere de central_id original
+         const ubic = a.central_actual?.nombre || a.central?.nombre || 'Sin ubicación';
+         return `
          <div class="list-item" onclick="verActivo('${a.id}')">
            <div class="item-icon">📋</div>
            <div class="item-body">
              <div class="item-title">${a.descripcion}</div>
-             <div class="item-sub"><span style="color:var(--gold);font-family:var(--mono);font-size:11px">${a.serial}</span> · ${a.central?.nombre||'Sin ubicación'}</div>
+             <div class="item-sub"><span style="color:var(--gold);font-family:var(--mono);font-size:11px">${a.serial}</span> · ${ubic}</div>
            </div>
            <div class="item-right">
              <span class="badge badge-${a.estado}">${labelEstado(a.estado)}</span>
            </div>
-         </div>`).join('')}
+         </div>`;
+       }).join('')}
      </div>`
   ).join('');
 }
