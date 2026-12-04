@@ -1213,11 +1213,18 @@ async function cargarMovimientos() {
 }
 
 async function cargarInventario() {
-  const { data } = await db.from('activos')
-    .select('*, categoria:categorias(nombre,prefijo), central:centrales!activos_central_id_fkey(nombre), central_actual:centrales!activos_central_actual_id_fkey(nombre)')
+  const { data, error } = await db.from('activos')
+    .select('*, categoria:categorias(nombre,prefijo)')
     .neq('estado','baja')
     .order('creado_at', { ascending: false });
-  G.activos = data || [];
+  if (error) console.warn('cargarInventario error:', error.message);
+  const activos = data || [];
+  // Enriquecer con nombre de central_actual desde G.centrales
+  activos.forEach(a => {
+    const c = (G.centrales||[]).find(x => x.id === a.central_actual_id);
+    a.central_actual = c ? { nombre: c.nombre } : null;
+  });
+  G.activos = activos;
 }
 
 // ══════════════════════════════════════════════
