@@ -712,7 +712,10 @@ textarea.form-control { resize: vertical; min-height: 72px; }
         </select>
       </div>
       <div class="stat-grid" id="inv-stats"></div>
-      <input class="search-bar" type="search" placeholder="Buscar activo, serial…" id="srch-inv" oninput="filtrarInventario()"/>
+      <div style="display:flex;gap:8px;margin-bottom:12px">
+        <input class="search-bar" style="margin-bottom:0;flex:1" type="search" placeholder="Buscar activo, serial, marca…" id="srch-inv" oninput="filtrarInventario()"/>
+        <button class="btn btn-outline" style="flex-shrink:0;padding:10px 14px" title="Sincronizar con Supabase" onclick="sincronizarInventario(this)">🔄</button>
+      </div>
       <div id="inventario-list"><div class="loading-row"><div class="spinner"></div>Cargando…</div></div>
     </div>
 
@@ -1150,10 +1153,10 @@ function mostrarApp() {
 // ══════════════════════════════════════════════
 async function cargarTodo() {
   await Promise.all([cargarMovimientos(), cargarInventario()]);
-  // Reconciliación: movimientos recibidos cuyos activos no actualizaron central_actual_id
-  if (G.perfil?.rol === 'admin' || G.perfil?.rol === 'almacenista') {
-    await reconciliarCentrales();
-  }
+  // Reconciliación: si hay movimientos recibidos cuyos activos no reflejan la central destino, corregir
+  await reconciliarCentrales();
+  // Recargar inventario para reflejar correcciones de reconciliación
+  await cargarInventario();
   renderPendientes();
   renderMovimientos();
   initInventarioCentralSelector();
@@ -1166,23 +1169,29 @@ async function cargarTodo() {
 }
 
 async function reconciliarCentrales() {
-  // Para cada movimiento recibido, asegurarse de que sus activos estén en la central destino
-  const recibidos = G.movimientos.filter(m => m.status === 'recibido');
+  // Consulta directa a Supabase: movimientos recibidos con sus partidas
+  const { data: recibidos } = await db.from('movimientos')
+    .select('id, central_destino_id, partidas:movimiento_partidas(activo_id)')
+    .eq('status', 'recibido');
+  if (!recibidos?.length) return;
+
+  let cambios = 0;
   for (const m of recibidos) {
     for (const p of (m.partidas||[])) {
       const activo = G.activos.find(a => a.id === p.activo_id);
       if (activo && activo.central_actual_id !== m.central_destino_id) {
-        // Corregir silenciosamente
         await db.from('activos').update({
           estado: 'asignado',
           central_actual_id: m.central_destino_id,
         }).eq('id', p.activo_id);
-        // Actualizar en memoria
+        // Corregir en memoria para que renderInventario lo muestre ya
         activo.central_actual_id = m.central_destino_id;
         activo.estado = 'asignado';
+        cambios++;
       }
     }
   }
+  if (cambios > 0) console.log(`Reconciliación: ${cambios} activo(s) actualizados`);
 }
 
 async function cargarMovimientos() {
@@ -1395,14 +1404,17 @@ function renderInventario() {
          // Ubicación actual: usar central_actual_id si difiere de central_id original
          const ubic = a.central_actual?.nombre || a.central?.nombre || 'Sin ubicación';
          return `
-         <div class="list-item" onclick="verActivo('${a.id}')">
-           <div class="item-icon">📋</div>
+         <div class="list-item" style="align-items:flex-start;padding:13px 16px" onclick="verActivo('${a.id}')">
+           <div class="item-icon" style="margin-top:2px">${a.categoria?.nombre?.includes('Cómputo')?'💻':a.categoria?.nombre?.includes('Vehíc')?'🚗':a.categoria?.nombre?.includes('END')||a.categoria?.nombre?.includes('inspección')?'🔬':a.categoria?.nombre?.includes('Herr')?'🔧':a.categoria?.nombre?.includes('Segur')?'🦺':'📋'}</div>
            <div class="item-body">
-             <div class="item-title">${a.descripcion}</div>
-             <div class="item-sub"><span style="color:var(--gold);font-family:var(--mono);font-size:11px">${a.serial}</span> · ${ubic}</div>
+             <div class="item-title" style="white-space:normal;line-height:1.3">${a.descripcion}</div>
+             <div style="font-size:11px;color:var(--gold);font-family:var(--mono);margin-top:3px">${a.serial}</div>
+             ${(a.marca||a.modelo) ? `<div style="font-size:11px;color:var(--text-dim);margin-top:2px">${[a.marca,a.modelo].filter(Boolean).join(' · ')}</div>` : ''}
+             <div style="font-size:11px;color:var(--text-hint);margin-top:2px">${a.categoria?.nombre||''} · ${ubic}</div>
            </div>
-           <div class="item-right">
+           <div class="item-right" style="flex-shrink:0;margin-top:2px">
              <span class="badge badge-${a.estado}">${labelEstado(a.estado)}</span>
+             ${a.unidad ? `<div style="font-size:10px;color:var(--text-hint);margin-top:4px;text-align:right">${a.unidad}</div>` : ''}
            </div>
          </div>`;
        }).join('')}
@@ -1411,6 +1423,15 @@ function renderInventario() {
 }
 
 function filtrarInventario() { renderInventario(); }
+
+async function sincronizarInventario(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
+  await reconciliarCentrales();
+  await cargarInventario();
+  renderInventario();
+  if (btn) { btn.disabled = false; btn.textContent = '🔄'; }
+  toast('✅ Inventario sincronizado');
+}
 
 function labelEstado(e) {
   return { disponible:'Disponible', asignado:'Asignado', en_transito:'Tránsito', baja:'Baja' }[e] || e;
@@ -1976,7 +1997,6 @@ async function crearActivo() {
     modelo: document.getElementById('na-modelo').value || null,
     serie_fabricante: document.getElementById('na-serie-fab').value || null,
     categoria_id: catId,
-    central_id: G.perfil.central_id,
     central_actual_id: G.perfil.central_id,
     estado: 'disponible',
     unidad: document.getElementById('na-unidad').value,
@@ -2165,7 +2185,6 @@ async function importarMasivo() {
         modelo:           fila.modelo || null,
         serie_fabricante: fila.serie_fabricante || null,
         categoria_id:     fila.categoria_id,
-        central_id:       fila.central_id,
         central_actual_id: fila.central_id,
         unidad:           fila.unidad,
         estado:           fila.estado,
