@@ -1150,6 +1150,10 @@ function mostrarApp() {
 // ══════════════════════════════════════════════
 async function cargarTodo() {
   await Promise.all([cargarMovimientos(), cargarInventario()]);
+  // Reconciliación: movimientos recibidos cuyos activos no actualizaron central_actual_id
+  if (G.perfil?.rol === 'admin' || G.perfil?.rol === 'almacenista') {
+    await reconciliarCentrales();
+  }
   renderPendientes();
   renderMovimientos();
   initInventarioCentralSelector();
@@ -1158,6 +1162,26 @@ async function cargarTodo() {
     poblarSelectCentrales();
     poblarCategorias();
     renderCatalogo();
+  }
+}
+
+async function reconciliarCentrales() {
+  // Para cada movimiento recibido, asegurarse de que sus activos estén en la central destino
+  const recibidos = G.movimientos.filter(m => m.status === 'recibido');
+  for (const m of recibidos) {
+    for (const p of (m.partidas||[])) {
+      const activo = G.activos.find(a => a.id === p.activo_id);
+      if (activo && activo.central_actual_id !== m.central_destino_id) {
+        // Corregir silenciosamente
+        await db.from('activos').update({
+          estado: 'asignado',
+          central_actual_id: m.central_destino_id,
+        }).eq('id', p.activo_id);
+        // Actualizar en memoria
+        activo.central_actual_id = m.central_destino_id;
+        activo.estado = 'asignado';
+      }
+    }
   }
 }
 
@@ -1448,13 +1472,9 @@ async function verMovimiento(id) {
       <button class="btn btn-green btn-full" style="margin-top:12px" onclick="confirmarRecepcion('${id}')">
         ✓ Confirmar recepción
       </button>` : ''}
-    ${(G.perfil?.rol === 'almacenista' || G.perfil?.rol === 'admin') && m.status === 'recibido' ? `
+    ${m.status === 'recibido' ? `
       <button class="btn btn-outline btn-full" style="margin-top:12px" onclick="generarPDF('${id}')">
         📄 Descargar Carta Responsiva
-      </button>` : ''}
-    ${m.status === 'recibido' ? `
-      <button class="btn btn-outline btn-full" style="margin-top:8px" onclick="generarPDF('${id}')">
-        📄 Carta Responsiva PDF
       </button>` : ''}
   `;
   document.getElementById('modal-movimiento').classList.remove('hidden');
@@ -1512,11 +1532,16 @@ async function confirmarRecepcion(movId) {
   if (error) { toast('Error al confirmar: ' + error.message); return; }
 
   // 3. Actualizar activos a central destino
-  for (const p of (m.partidas||[])) {
-    await db.from('activos').update({
+  if (!m.partidas?.length) {
+    toast('⚠️ Movimiento sin partidas — recarga la app y vuelve a intentarlo');
+    return;
+  }
+  for (const p of m.partidas) {
+    const { error: upErr } = await db.from('activos').update({
       estado: 'asignado',
       central_actual_id: m.central_destino_id,
     }).eq('id', p.activo_id);
+    if (upErr) console.warn('Error actualizando activo', p.activo_id, upErr.message);
   }
 
   // 4. Recargar datos
@@ -1668,9 +1693,11 @@ async function cargarResponsablesCentral() {
   const sel = document.getElementById('env-responsable');
   if (!cid) { sel.innerHTML = '<option value="">—</option>'; return; }
   const { data } = await db.from('perfiles')
-    .select('id,nombre').eq('central_id', cid).eq('activo', true);
+    .select('id,nombre,rol')
+    .eq('central_id', cid)
+    .in('rol', ['responsable', 'almacenista', 'admin']);
   sel.innerHTML = '<option value="">Seleccionar responsable…</option>' +
-    (data||[]).map(p => `<option value="${p.id}">${p.nombre}</option>`).join('');
+    (data||[]).map(p => `<option value="${p.id}">${p.nombre} (${p.rol})</option>`).join('');
 }
 
 function poblarCategorias() {
@@ -1758,10 +1785,12 @@ function abrirAgregarPartida() {
 async function buscarActivoCatalogo() {
   const q = document.getElementById('mp-buscar').value.toLowerCase();
   if (!q) { document.getElementById('mp-resultados').innerHTML = ''; return; }
+  const miCentral = G.perfil?.central_id;
   const res = G.activos.filter(a =>
-    (a.estado === 'disponible') &&
+    (a.estado === 'disponible' || a.estado === 'asignado') &&
+    (!miCentral || a.central_actual_id === miCentral || G.perfil?.rol === 'admin') &&
     (a.serial?.toLowerCase().includes(q) || a.descripcion?.toLowerCase().includes(q))
-  ).slice(0, 8);
+  ).slice(0, 10);
   document.getElementById('mp-resultados').innerHTML = res.map(a => `
     <div class="list-item" style="padding:10px 0;border-bottom:1px solid var(--border)" onclick="seleccionarActivo('${a.id}')">
       <div class="item-body">
@@ -1933,6 +1962,7 @@ async function crearActivo() {
   const catId = document.getElementById('na-cat').value;
   const desc  = document.getElementById('na-desc').value.trim();
   if (!catId || !desc) { toast('Categoría y descripción son requeridos'); return; }
+  if (!G.perfil?.central_id) { toast('Error: perfil sin central asignada'); return; }
   const cat = G.categorias.find(c => c.id === catId);
 
   // Generar serial via RPC
@@ -1946,6 +1976,7 @@ async function crearActivo() {
     modelo: document.getElementById('na-modelo').value || null,
     serie_fabricante: document.getElementById('na-serie-fab').value || null,
     categoria_id: catId,
+    central_id: G.perfil.central_id,
     central_actual_id: G.perfil.central_id,
     estado: 'disponible',
     unidad: document.getElementById('na-unidad').value,
