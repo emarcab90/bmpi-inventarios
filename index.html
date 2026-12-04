@@ -699,7 +699,10 @@ textarea.form-control { resize: vertical; min-height: 72px; }
 
     <!-- ──── TAB: MOVIMIENTOS ──── -->
     <div class="tab-panel" id="panel-movimientos">
-      <input class="search-bar" type="search" placeholder="Buscar folio, central…" id="srch-mov" oninput="filtrarMovimientos()"/>
+      <div style="display:flex;gap:8px;margin-bottom:0">
+        <input class="search-bar" style="margin-bottom:0;flex:1" type="search" placeholder="Buscar folio, central…" id="srch-mov" oninput="filtrarMovimientos()"/>
+        <button class="btn btn-outline" style="flex-shrink:0;padding:10px 14px" title="Exportar a Excel" onclick="exportarExcel('movimientos')">📊</button>
+      </div>
       <div id="movimientos-list"><div class="loading-row"><div class="spinner"></div>Cargando…</div></div>
     </div>
 
@@ -715,6 +718,7 @@ textarea.form-control { resize: vertical; min-height: 72px; }
       <div style="display:flex;gap:8px;margin-bottom:12px">
         <input class="search-bar" style="margin-bottom:0;flex:1" type="search" placeholder="Buscar activo, serial, marca…" id="srch-inv" oninput="filtrarInventario()"/>
         <button class="btn btn-outline" style="flex-shrink:0;padding:10px 14px" title="Sincronizar con Supabase" onclick="sincronizarInventario(this)">🔄</button>
+        <button class="btn btn-outline" style="flex-shrink:0;padding:10px 14px" title="Exportar a Excel" onclick="exportarExcel('inventario')">📊</button>
       </div>
       <div id="inventario-list"><div class="loading-row"><div class="spinner"></div>Cargando…</div></div>
     </div>
@@ -764,6 +768,7 @@ textarea.form-control { resize: vertical; min-height: 72px; }
     <div class="tab-panel" id="panel-catalogo">
       <div style="display:flex;gap:8px;margin-bottom:8px">
         <input class="search-bar" type="search" placeholder="Buscar en catálogo…" id="srch-cat" oninput="filtrarCatalogo()" style="flex:1;margin-bottom:0"/>
+        <button class="btn btn-outline" style="flex-shrink:0;padding:10px 14px" title="Exportar a Excel" onclick="exportarExcel('catalogo')">📊</button>
         <button class="btn btn-outline" style="white-space:nowrap;padding:0 14px" onclick="abrirCargaMasiva()">📥 Carga masiva</button>
       </div>
       <div id="catalogo-list"><div class="loading-row"><div class="spinner"></div>Cargando…</div></div>
@@ -2428,6 +2433,139 @@ document.getElementById('inp-pass').addEventListener('keydown', e => {
 
 // ── ARRANCAR
 init();
+
+// ══════════════════════════════════════════════
+// EXPORTAR A EXCEL
+// ══════════════════════════════════════════════
+async function exportarExcel(tipo) {
+  // Cargar SheetJS si no está disponible
+  if (!window.XLSX) {
+    await new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+      s.onload = res; s.onerror = rej;
+      document.head.appendChild(s);
+    });
+  }
+
+  const hoy = new Date().toLocaleDateString('es-MX',{year:'numeric',month:'2-digit',day:'2-digit'}).replace(/\//g,'-');
+  let wb, filename;
+
+  if (tipo === 'inventario') {
+    // Determinar activos visibles (igual que renderInventario)
+    const isAdmin = G.perfil?.rol === 'admin';
+    let centralId = isAdmin
+      ? (document.getElementById('inv-central-sel')?.value || null)
+      : (G.perfil?.central_id || null);
+    let activos = G.activos;
+    if (centralId) activos = G.activos.filter(a => a.central_actual_id === centralId);
+
+    const rows = activos.map(a => ({
+      'Serial':        a.serial || '',
+      'Descripción':   a.descripcion || '',
+      'Marca':         a.marca || '',
+      'Modelo':        a.modelo || '',
+      'Serie fabricante': a.serie_fabricante || '',
+      'Categoría':     a.categoria?.nombre || '',
+      'Estado':        labelEstado(a.estado),
+      'Central actual': a.central_actual?.nombre || (G.centrales||[]).find(c=>c.id===a.central_actual_id)?.nombre || '',
+      'Unidad':        a.unidad || '',
+      'Fecha registro': a.creado_at ? new Date(a.creado_at).toLocaleDateString('es-MX') : '',
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    _aplicarEstiloEncabezados(ws, Object.keys(rows[0]||{}));
+    wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Inventario');
+    filename = `BMPI_Inventario_${hoy}.xlsx`;
+
+  } else if (tipo === 'movimientos') {
+    const q = (document.getElementById('srch-mov')?.value||'').toLowerCase();
+    const movs = G.movimientos.filter(m =>
+      !q || m.folio?.toLowerCase().includes(q) ||
+      m.origen?.nombre?.toLowerCase().includes(q) ||
+      m.destino?.nombre?.toLowerCase().includes(q)
+    );
+
+    // Hoja 1: resumen de movimientos
+    const rowsMov = movs.map(m => ({
+      'Folio':          m.folio || '',
+      'Tipo':           m.tipo === 'envio' ? 'Envío' : 'Devolución',
+      'Estado':         labelStatus(m.status),
+      'Origen':         m.origen?.nombre || '',
+      'Destino':        m.destino?.nombre || '',
+      'Partidas':       m.partidas?.length || 0,
+      'Fecha envío':    m.fecha_envio ? new Date(m.fecha_envio).toLocaleDateString('es-MX') : '',
+      'Fecha recepción':m.fecha_recepcion ? new Date(m.fecha_recepcion).toLocaleDateString('es-MX') : '',
+      'Notas':          m.notas || '',
+      'Notas recepción':m.notas_recepcion || '',
+    }));
+
+    // Hoja 2: partidas detalle
+    const rowsPart = [];
+    movs.forEach(m => {
+      (m.partidas||[]).forEach(p => {
+        const activo = G.activos.find(a => a.id === p.activo_id);
+        rowsPart.push({
+          'Folio':       m.folio || '',
+          'Estado mov':  labelStatus(m.status),
+          'Serial':      activo?.serial || p.activo_id || '',
+          'Descripción': activo?.descripcion || '',
+          'Marca':       activo?.marca || '',
+          'Modelo':      activo?.modelo || '',
+          'Categoría':   activo?.categoria?.nombre || '',
+        });
+      });
+    });
+
+    const ws1 = XLSX.utils.json_to_sheet(rowsMov);
+    const ws2 = XLSX.utils.json_to_sheet(rowsPart.length ? rowsPart : [{'Sin partidas':''}]);
+    _aplicarEstiloEncabezados(ws1, Object.keys(rowsMov[0]||{}));
+    _aplicarEstiloEncabezados(ws2, Object.keys(rowsPart[0]||{}));
+    wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws1, 'Movimientos');
+    XLSX.utils.book_append_sheet(wb, ws2, 'Partidas');
+    filename = `BMPI_Movimientos_${hoy}.xlsx`;
+
+  } else if (tipo === 'catalogo') {
+    const q = (document.getElementById('srch-cat')?.value||'').toLowerCase();
+    const items = G.activos.filter(a =>
+      !q || a.serial?.toLowerCase().includes(q) ||
+      a.descripcion?.toLowerCase().includes(q) ||
+      a.categoria?.nombre?.toLowerCase().includes(q)
+    );
+
+    const rows = items.map(a => ({
+      'Serial':        a.serial || '',
+      'Descripción':   a.descripcion || '',
+      'Marca':         a.marca || '',
+      'Modelo':        a.modelo || '',
+      'Serie fabricante': a.serie_fabricante || '',
+      'Categoría':     a.categoria?.nombre || '',
+      'Estado':        labelEstado(a.estado),
+      'Central actual': a.central_actual?.nombre || (G.centrales||[]).find(c=>c.id===a.central_actual_id)?.nombre || '',
+      'Unidad':        a.unidad || '',
+      'Fecha registro': a.creado_at ? new Date(a.creado_at).toLocaleDateString('es-MX') : '',
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    _aplicarEstiloEncabezados(ws, Object.keys(rows[0]||{}));
+    wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Catálogo');
+    filename = `BMPI_Catalogo_${hoy}.xlsx`;
+  }
+
+  if (!wb) return;
+  XLSX.writeFile(wb, filename);
+  toast(`✅ ${filename} descargado`);
+}
+
+function _aplicarEstiloEncabezados(ws, keys) {
+  if (!keys.length) return;
+  // Ajustar ancho de columnas automáticamente
+  const colWidths = keys.map(k => ({ wch: Math.max(k.length, 12) }));
+  ws['!cols'] = colWidths;
+}
 </script>
 </body>
 </html>
