@@ -1170,9 +1170,10 @@ async function cargarTodo() {
 
 async function reconciliarCentrales() {
   // Consulta directa a Supabase: movimientos recibidos con sus partidas
-  const { data: recibidos } = await db.from('movimientos')
-    .select('id, central_destino_id, partidas:movimiento_partidas(activo_id)')
+  const { data: recibidos, error: rErr } = await db.from('movimientos')
+    .select('id, folio, central_destino_id, partidas:movimiento_partidas(activo_id)')
     .eq('status', 'recibido');
+  if (rErr) { console.warn('reconciliar - no pudo leer movimientos:', rErr.message); return; }
   if (!recibidos?.length) return;
 
   let cambios = 0;
@@ -1180,18 +1181,25 @@ async function reconciliarCentrales() {
     for (const p of (m.partidas||[])) {
       const activo = G.activos.find(a => a.id === p.activo_id);
       if (activo && activo.central_actual_id !== m.central_destino_id) {
-        await db.from('activos').update({
+        const { error: upErr } = await db.from('activos').update({
           estado: 'asignado',
           central_actual_id: m.central_destino_id,
         }).eq('id', p.activo_id);
-        // Corregir en memoria para que renderInventario lo muestre ya
-        activo.central_actual_id = m.central_destino_id;
-        activo.estado = 'asignado';
-        cambios++;
+        if (upErr) {
+          console.warn(`reconciliar - no pudo actualizar activo ${p.activo_id} (${m.folio}): ${upErr.message}`);
+          // Mostrar aviso de RLS una sola vez
+          if (upErr.message?.includes('policy') || upErr.code === '42501') {
+            toast('⚠️ Sin permiso para actualizar activos — ejecuta el SQL de RLS en Supabase');
+          }
+        } else {
+          activo.central_actual_id = m.central_destino_id;
+          activo.estado = 'asignado';
+          cambios++;
+        }
       }
     }
   }
-  if (cambios > 0) console.log(`Reconciliación: ${cambios} activo(s) actualizados`);
+  if (cambios > 0) console.log(`Reconciliación: ${cambios} activo(s) corregidos`);
 }
 
 async function cargarMovimientos() {
