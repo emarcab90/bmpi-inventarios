@@ -1106,9 +1106,18 @@ function switchTab(tab) {
 function renderPendientes() {
   const rol = G.perfil?.rol;
   let items = [];
-  if (rol === 'almacenista' || rol === 'admin') {
-    // Almacenista ve devoluciones pendientes de recibir
-    items = G.movimientos.filter(m => m.tipo === 'devolucion' && m.status === 'en_camino');
+  if (rol === 'admin') {
+    // Admin ve TODOS los envíos y devoluciones pendientes de confirmar
+    items = G.movimientos.filter(m =>
+      (m.status === 'pendiente' || m.status === 'en_camino')
+    );
+  } else if (rol === 'almacenista') {
+    // Almacenista ve devoluciones pendientes de recibir en su central
+    items = G.movimientos.filter(m =>
+      m.tipo === 'devolucion' &&
+      m.status === 'en_camino' &&
+      m.central_destino_id === G.perfil?.central_id
+    );
   } else {
     // Responsable ve envíos pendientes de confirmar en su central
     items = G.movimientos.filter(m =>
@@ -1306,9 +1315,12 @@ async function verMovimiento(id) {
   // Cargar fotos
   const { data: fotos } = await db.from('movimiento_fotos').select('*').eq('movimiento_id', id);
 
+  const isAdmin = G.perfil?.rol === 'admin';
   const esPendiente = (m.status === 'pendiente' || m.status === 'en_camino') &&
-    m.central_destino_id === G.perfil?.central_id &&
-    (G.perfil?.rol === 'responsable' || G.perfil?.rol === 'admin');
+    (isAdmin || (
+      m.central_destino_id === G.perfil?.central_id &&
+      (G.perfil?.rol === 'responsable' || G.perfil?.rol === 'almacenista')
+    ));
 
   const fotosHTML = (fotos||[]).filter(f=>f.tipo==='salida').map(f =>
     `<img src="${f.url}" style="height:60px;border-radius:6px;object-fit:cover;margin-right:4px"/>`
