@@ -894,7 +894,7 @@ textarea.form-control { resize: vertical; min-height: 72px; }
           <div>• <code style="color:var(--blue)">categoria</code> — debe existir en Catálogo (obligatorio)</div>
           <div>• <code style="color:var(--blue)">central</code> — nombre exacto de la central (obligatorio)</div>
           <div>• <code style="color:var(--text-dim)">marca, modelo, serie_fabricante</code> — opcionales</div>
-          <div>• <code style="color:var(--text-dim)">unidad</code> — pieza / caja / kit / lote</div>
+          <div>• <code style="color:var(--text-dim)">unidad</code> — pieza / par / caja / kit / lote / juego / metro / litro</div>
           <div>• <code style="color:var(--text-dim)">cantidad</code> — genera N registros con serial único</div>
           <div>• <code style="color:var(--text-dim)">estado</code> — disponible / asignado</div>
         </div>
@@ -961,9 +961,13 @@ textarea.form-control { resize: vertical; min-height: 72px; }
         <label class="form-label">Unidad</label>
         <select class="form-control" id="na-unidad">
           <option value="pieza">Pieza</option>
+          <option value="par">Par</option>
           <option value="caja">Caja</option>
           <option value="lote">Lote</option>
           <option value="kit">Kit</option>
+          <option value="juego">Juego</option>
+          <option value="metro">Metro</option>
+          <option value="litro">Litro</option>
         </select>
       </div>
       <button class="btn btn-gold btn-full" onclick="crearActivo()">Registrar activo</button>
